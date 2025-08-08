@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Multi-Character Chatbot</title>
+    <script>
+      window.APP_CONFIG = Object.assign({}, window.APP_CONFIG || {}, {
+        googleApiKey: 'AIzaSyC7e4ttb_wF5bYGd9PdCMZMyCKYpbzyIpY'
+      });
+      window.API_KEY = window.APP_CONFIG.googleApiKey;
+      window.GOOGLE_API_KEY = window.APP_CONFIG.googleApiKey;
+    </script>
+    <script>
+      // Always start at top on first load and disable automatic scroll restoration
+      try { if ('scrollRestoration' in history) { history.scrollRestoration = 'manual'; } } catch {}
+      const jumpTop = () => { try { window.scrollTo(0, 0); } catch {} };
+      window.addEventListener('DOMContentLoaded', jumpTop, { once: true });
+      window.addEventListener('load', jumpTop, { once: true });
+    </script>
+    <script>
+      // Runtime rename of character names across the page and avatar initials (run once)
+      (function(){
+        // Idempotent whole-word replacements (won't repeat on subsequent runs)
+        const longReplacements = [
+          { pattern: /\bSanyam's\b/g, to: "Sanyam diddy's" },
+          { pattern: /\bSanyam\b(?!\s+diddy)/g, to: 'Sanyam diddy' },
+          { pattern: /\bShib Om\b/g, to: 'Shib om' },
+          { pattern: /\bGagan\b/g, to: 'Gagu' },
+          { pattern: /San Francisco, CA/g, to: 'India, Himachal Pradesh' },
+        ];
+        const shortMap = {
+          d: 'Divyam',
+          so: 'Shib om',
+          s: 'Sanyam diddy',
+          g: 'Gagu',
+        };
+        function replaceInNode(node){
+          if (!node || node.nodeType !== 1) return; // element only
+          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, null);
+          const toChange = [];
+          let cur;
+          while ((cur = walker.nextNode())){
+            const parent = cur.parentNode;
+            if (!parent || /^(script|style)$/i.test(parent.tagName)) continue;
+            let original = cur.nodeValue || '';
+            let text = original;
+            let changed = false;
+            // Exact short-code replacements only when the whole trimmed node matches
+            const trimmedLower = text.trim().toLowerCase();
+            if (shortMap[trimmedLower]){
+              text = text.replace(text.trim(), shortMap[trimmedLower]);
+              changed = true;
+            }
+            // Apply long-name replacements using regex patterns
+            for (const r of longReplacements){
+              if (r.pattern && r.pattern.test(text)) { text = text.replace(r.pattern, r.to); changed = true; }
+            }
+            if (changed && text !== original) toChange.push({ node: cur, text });
+          }
+          for (const ch of toChange){ ch.node.nodeValue = ch.text; }
+        }
+        function updateAvatarInitials(){
+          const cardsSection = document.querySelector('section#characters');
+          if (!cardsSection) return;
+          const cards = cardsSection.querySelectorAll('.group');
+          cards.forEach(card => {
+            const nameEl = card.querySelector('h3');
+            if (!nameEl) return;
+            const name = (nameEl.textContent||'').trim();
+            if (!name) return;
+            const parts = name.split(/\s+/).filter(Boolean);
+            const initials = (parts[0]?.[0]||'') + (parts[1]?.[0]||'');
+            const avatarSpan = card.querySelector('[class*="w-16"][class*="h-16"][class*="rounded-full"] span');
+            if (avatarSpan) avatarSpan.textContent = initials.toUpperCase();
+          });
+        }
+        function updateAvatarFullNames(){
+          const badges = document.querySelectorAll('[class*="w-16"][class*="h-16"][class*="rounded-full"]');
+          badges.forEach(b => {
+            const textNode = b.querySelector('span') || b;
+            const val = (textNode.textContent||'').trim().toUpperCase();
+            let next = null;
+            if (val === 'D') next = 'Divyam';
+            else if (val === 'SO') next = 'Shib om';
+            else if (val === 'S' || val === 'SD') next = 'Sanyam diddy';
+            else if (val === 'G') next = 'Gagu';
+            if (next) textNode.textContent = next;
+
+            const name = (next || (textNode.textContent||'')).trim().toLowerCase();
+            const shouldClear = name === 'shib om' || name === 'sanyam diddy' || name === 'gagu';
+            if (shouldClear) {
+              b.style.backgroundImage = 'none';
+              b.style.background = 'transparent';
+              b.style.boxShadow = 'none';
+              b.style.border = 'none';
+              b.style.outline = 'none';
+              b.style.filter = 'none';
+            }
+          });
+        }
+        function containsOld(){
+          try { return !!(document.body && document.body.textContent && document.body.textContent.indexOf('San Francisco, CA') !== -1); } catch { return false; }
+        }
+        function runAttempt(){
+          try { replaceInNode(document.body); updateAvatarInitials(); updateAvatarFullNames(); } catch {}
+        }
+        function runWithRetries(){
+          if (!document.body || document.body.dataset.namesUpdated === '1') return;
+          let tries = 0; const max = 30; // ~6s total at 200ms
+          const id = setInterval(() => {
+            tries++;
+            runAttempt();
+            if (!containsOld() || tries >= max){
+              clearInterval(id);
+              try { document.body.dataset.namesUpdated = '1'; } catch {}
+            }
+          }, 200);
+        }
+        if (document.readyState === 'loading') {
+          window.addEventListener('DOMContentLoaded', runWithRetries, { once: true });
+        } else {
+          runWithRetries();
+        }
+        window.addEventListener('load', runWithRetries, { once: true });
+      })();
+    </script>
+    <script>
+      // Simple Chat Overlay using Google Generative Language API (Gemini)
+      (function(){
+        if (window.__CHAT_WIDGET_INSTALLED__) return; // avoid double install
+        window.__CHAT_WIDGET_INSTALLED__ = true;
+
+        const API_KEY = (window.APP_CONFIG && window.APP_CONFIG.googleApiKey) || window.API_KEY || window.GOOGLE_API_KEY || '';
+        const MODEL = 'gemini-1.5-flash-latest';
+        const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(API_KEY||'')}`;
+
+        const styles = document.createElement('style');
+        styles.textContent = `
+        .chatw-overlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.45);z-index:2147483646}
+        .chatw-panel{width:min(720px,96vw);height:min(75vh,720px);background:#0b0f1a;color:#e5e7eb;border:1px solid rgba(255,255,255,.08);border-radius:14px;box-shadow:0 25px 80px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden}
+        .chatw-header{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:linear-gradient(90deg,#0b1220,#0f172a)}
+        .chatw-left{display:flex;align-items:center;gap:10px}
+        .chatw-title{font-weight:600;font-size:14px}
+        .chatw-avatar{width:26px;height:26px;border-radius:9999px;object-fit:cover;border:1px solid rgba(255,255,255,.2);display:none}
+        .chatw-close{appearance:none;border:0;background:#0f172a;color:#9ca3af;border:1px solid rgba(255,255,255,.08);width:30px;height:30px;border-radius:8px;cursor:pointer}
+        .chatw-body{flex:1;overflow:auto;background:linear-gradient(180deg,rgba(3,7,18,.9),rgba(2,6,23,.9));padding:12px}
+        .chatw-msg{max-width:80%;margin:8px 0;padding:10px 12px;border-radius:12px;line-height:1.4;white-space:pre-wrap;word-wrap:break-word}
+        .chatw-user{background:#1f2937;color:#e5e7eb;align-self:flex-end;border:1px solid rgba(255,255,255,.08)}
+        .chatw-bot{background:#0b1220;color:#d1d5db;border:1px solid rgba(99,102,241,.3)}
+        .chatw-footer{display:flex;gap:8px;padding:10px;background:#0b1220;border-top:1px solid rgba(255,255,255,.06)}
+        .chatw-input{flex:1;min-height:40px;max-height:110px;padding:10px 12px;background:#0f172a;color:#e5e7eb;border-radius:10px;border:1px solid rgba(255,255,255,.08);outline:2px solid transparent}
+        .chatw-send{appearance:none;border:0;background:linear-gradient(90deg,#3b82f6,#14b8a6);color:white;padding:0 14px;border-radius:10px;cursor:pointer;font-weight:600}
+        .chatw-hint{font-size:11px;color:#9ca3af;padding:4px 12px}
+        /* Create Bot overlay */
+        .botw-overlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);z-index:2147483646}
+        .botw-panel{width:min(640px,96vw);background:#0b0f1a;color:#e5e7eb;border:1px solid rgba(255,255,255,.08);border-radius:14px;box-shadow:0 25px 80px rgba(0,0,0,.45);overflow:hidden}
+        .botw-header{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:linear-gradient(90deg,#0b1220,#0f172a)}
+        .botw-title{font-weight:600}
+        .botw-body{padding:14px;display:flex;flex-direction:column;gap:12px}
+        .botw-row{display:flex;flex-direction:column;gap:6px}
+        .botw-label{font-size:12px;color:#9ca3af}
+        .botw-input,.botw-textarea{width:100%;padding:10px 12px;background:#0f172a;color:#e5e7eb;border-radius:10px;border:1px solid rgba(255,255,255,.08);outline:2px solid transparent}
+        .botw-textarea{min-height:110px;resize:vertical}
+        .botw-actions{display:flex;justify-content:flex-end;gap:10px;padding:10px 14px;border-top:1px solid rgba(255,255,255,.06)}
+        .botw-btn{appearance:none;border:0;background:#1f2937;color:white;padding:8px 12px;border-radius:10px;cursor:pointer}
+        .botw-btn.primary{background:linear-gradient(90deg,#3b82f6,#14b8a6)}
+        .botw-avatar{width:44px;height:44px;border-radius:9999px;object-fit:cover;border:1px solid rgba(255,255,255,.2)}
+        `;
+        document.head.appendChild(styles);
+
+        const overlay = document.createElement('div');
+        overlay.className = 'chatw-overlay';
+        overlay.innerHTML = `
+          <div class="chatw-panel">
+            <div class="chatw-header">
+              <div class="chatw-left"><img class="chatw-avatar" id="chatw-avatar" alt=""/><div class="chatw-title">Chat</div></div>
+              <button class="chatw-close" title="Close">✕</button>
+            </div>
+            <div class="chatw-body" id="chatw-body"></div>
+            <div class="chatw-hint">Tip: Press Enter to send, Shift+Enter for newline.</div>
+            <div class="chatw-footer">
+              <textarea class="chatw-input" id="chatw-input" rows="2" placeholder="Type your message..."></textarea>
+              <button class="chatw-send" id="chatw-send">Send</button>
+            </div>
+          </div>`;
+        (document.body || document.documentElement).appendChild(overlay);
+
+        const elBody = overlay.querySelector('#chatw-body');
+        const elInput = overlay.querySelector('#chatw-input');
+        const elSend = overlay.querySelector('#chatw-send');
+        const elClose = overlay.querySelector('.chatw-close');
+        const elTitle = overlay.querySelector('.chatw-title');
+        const elAvatar = overlay.querySelector('#chatw-avatar');
+
+        /** @type {{role:'user'|'model', parts:{text:string}[]}[]} */
+        let contents = [];
+        let sending = false;
+        let currentBot = null; // { name, memory, avatar }
+
+        function getBots(){
+          try{ return JSON.parse(localStorage.getItem('customBots')||'[]') }catch{ return [] }
+        }
+        function saveBots(list){
+          try{ localStorage.setItem('customBots', JSON.stringify(list)); }catch{}
+        }
+        function findBotByName(name){
+          if (!name) return null;
+          const list = getBots();
+          return list.find(b => (b.name||'').trim().toLowerCase() === String(name).trim().toLowerCase()) || null;
+        }
+
+        function scrollToBottom(){ elBody.scrollTop = elBody.scrollHeight; }
+        function expandShort(persona){
+          if (!persona) return persona;
+          const p = String(persona).trim().toLowerCase();
+          if (p === 'd') return 'Divyam';
+          if (p === 'so') return 'Shib om';
+          if (p === 's') return 'Sanyam diddy';
+          if (p === 'g') return 'Gagu';
+          return persona;
+        }
+        function setPersona(botName){
+          botName = expandShort(botName);
+          const bot = findBotByName(botName);
+          currentBot = bot || null;
+          const title = bot?.name || (botName || 'Chat');
+          elTitle.textContent = bot ? `Chat with ${title}` : (botName ? `Chat with ${botName}` : 'Chat');
+          if (bot && bot.avatar){ elAvatar.src = bot.avatar; elAvatar.style.display = 'block'; }
+          else { elAvatar.removeAttribute('src'); elAvatar.style.display = 'none'; }
+        }
+        function open(persona){ setPersona(persona); overlay.style.display='flex'; setTimeout(scrollToBottom, 30); }
+        function close(){ overlay.style.display='none'; }
+        function addMessage(role, text){
+          const div = document.createElement('div');
+          div.className = `chatw-msg ${role==='user'?'chatw-user':'chatw-bot'}`;
+          div.textContent = text;
+          elBody.appendChild(div); scrollToBottom();
+        }
+        function nearestPersonaName(btn){
+          try{
+            const card = btn.closest('.group, .card, [data-card], [class*="col-"]') || btn.parentElement;
+            const texts = card ? Array.from(card.querySelectorAll('h1,h2,h3,strong,b,span,p')).map(n=>n.textContent.trim()).filter(Boolean) : [];
+            return texts.find(t=>t.length<=40 && /[A-Za-z]/.test(t)) || undefined;
+          }catch{return undefined}
+        }
+
+        async function send(){
+          if (sending) return;
+          const text = (elInput.value||'').trim();
+          if (!text) return;
+          if (!API_KEY){ addMessage('model', 'API key missing.'); return; }
+          sending = true; elSend.disabled = true;
+          addMessage('user', text);
+          contents.push({ role:'user', parts:[{ text }] });
+          elInput.value='';
+          try{
+            const res = await fetch(ENDPOINT, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ contents }) });
+            const data = await res.json();
+            const parts = data?.candidates?.[0]?.content?.parts;
+            const reply = Array.isArray(parts) ? parts.map(p=>p.text||'').join('\n').trim() : (data?.candidates?.[0]?.output || '');
+            const finalText = reply || '...';
+            contents.push({ role:'model', parts:[{ text: finalText }] });
+            addMessage('model', finalText);
+          }catch(err){
+            addMessage('model', 'Request failed. Check console.');
+            console.error('Chat error:', err);
+          } finally { sending=false; elSend.disabled=false; }
+        }
+
+        elSend.addEventListener('click', send);
+        elClose.addEventListener('click', close);
+        elInput.addEventListener('keydown', (e)=>{
+          if (e.key==='Enter' && !e.shiftKey){ e.preventDefault(); send(); }
+        });
+
+        // Global helper
+        window.openChatWidget = function(persona){ open(persona); };
+
+        // Attach to any "Start Chat"-like button
+        function matchesStartChat(btn){
+          const label = (btn.textContent || btn.getAttribute('aria-label') || btn.getAttribute('title') || '').trim().toLowerCase();
+          if (!label) return false;
+          // Match common variants
+          if (label === 'start chat' || label === 'start chatting' || label === 'chat now' || label === 'chat') return true;
+          // Flexible phrase detection: e.g. "start the chat", "start your chat", "open chat"
+          if (/start\s+the\s+chat/.test(label)) return true;
+          if (/start.*chat/.test(label)) return true;
+          if (/open.*chat/.test(label)) return true;
+          if (/chat.*now/.test(label)) return true;
+          if (/let'?s\s+chat/.test(label)) return true;
+          if (/talk\b/.test(label)) return true;
+          if (/message\b/.test(label)) return true;
+          return false;
+        }
+        function wireButtons(){
+          const all = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+          for (const el of all){
+            if (!el.__chatWired && matchesStartChat(el)){
+              el.__chatWired = true;
+              el.addEventListener('click', (ev)=>{ ev.preventDefault(); ev.stopPropagation(); open(nearestPersonaName(el)); }, true);
+            }
+          }
+        }
+        wireButtons();
+        // Ensure wiring after full parse as well
+        window.addEventListener('DOMContentLoaded', wireButtons, { once: true });
+        // Fallback capture: if a new button is clicked before being wired
+        document.addEventListener('click', (ev)=>{
+          // Find the nearest clickable element without TS casts (pure JS)
+          let node = ev.target;
+          while (node && node.nodeType !== 1) node = node.parentNode; // climb to Element
+          const el = node && node.closest ? node.closest('button, a, [role="button"]') : null;
+          if (!el) return;
+          if (matchesStartChat(el)) { ev.preventDefault(); ev.stopPropagation(); open(nearestPersonaName(el)); }
+        }, true);
+        const mo = new MutationObserver(()=>wireButtons());
+        mo.observe(document.documentElement, { subtree:true, childList:true });
+      })();
+    </script>
+    <script>
+      // Create Bot overlay (name, memory, avatar) and wiring for "Start Creating" buttons
+      (function(){
+        if (window.__CREATE_BOT_INSTALLED__) return; window.__CREATE_BOT_INSTALLED__ = true;
+
+        const styles = document.createElement('style');
+        styles.textContent = `
+        .botw-overlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);z-index:2147483646}
+        .botw-panel{width:min(640px,96vw);background:#0b0f1a;color:#e5e7eb;border:1px solid rgba(255,255,255,.08);border-radius:14px;box-shadow:0 25px 80px rgba(0,0,0,.45);overflow:hidden}
+        .botw-header{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:linear-gradient(90deg,#0b1220,#0f172a)}
+        .botw-title{font-weight:600}
+        .botw-body{padding:14px;display:flex;flex-direction:column;gap:12px}
+        .botw-row{display:flex;flex-direction:column;gap:6px}
+        .botw-label{font-size:12px;color:#9ca3af}
+        .botw-input,.botw-textarea{width:100%;padding:10px 12px;background:#0f172a;color:#e5e7eb;border-radius:10px;border:1px solid rgba(255,255,255,.08);outline:2px solid transparent}
+        .botw-textarea{min-height:110px;resize:vertical}
+        .botw-actions{display:flex;justify-content:flex-end;gap:10px;padding:10px 14px;border-top:1px solid rgba(255,255,255,.06)}
+        .botw-btn{appearance:none;border:0;background:#1f2937;color:white;padding:8px 12px;border-radius:10px;cursor:pointer}
+        .botw-btn.primary{background:linear-gradient(90deg,#3b82f6,#14b8a6)}
+        .botw-avatar{width:44px;height:44px;border-radius:9999px;object-fit:cover;border:1px solid rgba(255,255,255,.2)}
+        `;
+        document.head.appendChild(styles);
+
+        const overlay = document.createElement('div');
+        overlay.className = 'botw-overlay';
+        overlay.innerHTML = `
+          <div class="botw-panel">
+            <div class="botw-header">
+              <div class="botw-title">Create your Bot</div>
+              <button class="chatw-close" id="botw-close" title="Close">✕</button>
+            </div>
+            <div class="botw-body">
+              <div class="botw-row">
+                <label class="botw-label">Bot Name</label>
+                <input class="botw-input" id="botw-name" placeholder="e.g. Tech Mentor" />
+              </div>
+              <div class="botw-row">
+                <label class="botw-label">Memory / Persona Instructions</label>
+                <textarea class="botw-textarea" id="botw-memory" placeholder="Describe personality, goals, knowledge, and how it should respond."></textarea>
+              </div>
+              <div class="botw-row">
+                <label class="botw-label">Profile Photo</label>
+                <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                  <img id="botw-avatar-preview" class="botw-avatar" alt=""/>
+                  <input type="file" id="botw-avatar" accept="image/*" class="botw-input"/>
+                </div>
+              </div>
+            </div>
+            <div class="botw-actions">
+              <button class="botw-btn" id="botw-cancel">Cancel</button>
+              <button class="botw-btn primary" id="botw-save">Save Bot</button>
+            </div>
+          </div>`;
+        (document.body || document.documentElement).appendChild(overlay);
+
+        const elBotClose = overlay.querySelector('#botw-close');
+        const elBotCancel = overlay.querySelector('#botw-cancel');
+        const elBotSave = overlay.querySelector('#botw-save');
+        const elBotName = overlay.querySelector('#botw-name');
+        const elBotMemory = overlay.querySelector('#botw-memory');
+        const elBotAvatar = overlay.querySelector('#botw-avatar');
+        const elBotAvatarPreview = overlay.querySelector('#botw-avatar-preview');
+
+        function getBots(){ try{ return JSON.parse(localStorage.getItem('customBots')||'[]') }catch{ return [] } }
+        function saveBots(list){ try{ localStorage.setItem('customBots', JSON.stringify(list)); }catch{} }
+        function openCreateBot(){ overlay.style.display='flex'; }
+        function closeCreateBot(){ overlay.style.display='none'; }
+        window.openCreateBot = openCreateBot;
+
+        elBotClose.addEventListener('click', closeCreateBot);
+        elBotCancel.addEventListener('click', closeCreateBot);
+        elBotAvatar.addEventListener('change', ()=>{
+          const f = elBotAvatar.files && elBotAvatar.files[0];
+          if (!f) { elBotAvatarPreview.removeAttribute('src'); return; }
+          const r = new FileReader();
+          r.onload = () => { elBotAvatarPreview.src = r.result; };
+          r.readAsDataURL(f);
+        });
+        elBotSave.addEventListener('click', ()=>{
+          const name = (elBotName.value||'').trim();
+          const memory = (elBotMemory.value||'').trim();
+          if (!name){ alert('Please enter a bot name'); return; }
+          const list = getBots();
+          const avatar = elBotAvatarPreview && elBotAvatarPreview.getAttribute('src') || '';
+          const existingIdx = list.findIndex(b => (b.name||'').trim().toLowerCase() === name.toLowerCase());
+          const bot = { name, memory, avatar };
+          if (existingIdx >= 0) list[existingIdx] = bot; else list.push(bot);
+          saveBots(list);
+          closeCreateBot();
+          if (window.openChatWidget) window.openChatWidget(name);
+        });
+
+        function matchesStartCreating(btn){
+          const label = (btn.textContent || btn.getAttribute('aria-label') || btn.getAttribute('title') || '').trim().toLowerCase();
+          if (!label) return false;
+          if (label === 'start creating' || label === 'create bot' || label === 'create your bot' || label === 'build your bot') return true;
+          if (/start.*creating/.test(label)) return true;
+          if (/create.*bot/.test(label)) return true;
+          if (/make.*bot/.test(label)) return true;
+          return false;
+        }
+        function wireCreateButtons(){
+          const all = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+          for (const el of all){
+            if (!el.__createWired && matchesStartCreating(el)){
+              el.__createWired = true;
+              el.addEventListener('click', (ev)=>{ ev.preventDefault(); ev.stopPropagation(); openCreateBot(); }, true);
+            }
+          }
+        }
+        wireCreateButtons();
+        window.addEventListener('DOMContentLoaded', wireCreateButtons, { once: true });
+        document.addEventListener('click', (ev)=>{
+          let node = ev.target;
+          while (node && node.nodeType !== 1) node = node.parentNode;
+          const el = node && node.closest ? node.closest('button, a, [role="button"]') : null;
+          if (el && matchesStartCreating(el)) { ev.preventDefault(); ev.stopPropagation(); openCreateBot(); }
+        }, true);
+      })();
+    </script>
+    <script>
+      // Login overlay: prompts for credentials when clicking any "Login" button
+      (function(){
+        if (window.__LOGIN_WIDGET_INSTALLED__) return; window.__LOGIN_WIDGET_INSTALLED__ = true;
+
+        const styles = document.createElement('style');
+        styles.textContent = `
+        .loginw-overlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);z-index:2147483646}
+        .loginw-panel{width:min(420px,94vw);background:#0b0f1a;color:#e5e7eb;border:1px solid rgba(255,255,255,.08);border-radius:14px;box-shadow:0 25px 80px rgba(0,0,0,.45);overflow:hidden}
+        .loginw-header{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;background:linear-gradient(90deg,#0b1220,#0f172a)}
+        .loginw-title{font-weight:600}
+        .loginw-body{padding:16px;display:flex;flex-direction:column;gap:12px}
+        .loginw-row{display:flex;flex-direction:column;gap:6px}
+        .loginw-label{font-size:12px;color:#9ca3af}
+        .loginw-input{width:100%;padding:10px 12px;background:#0f172a;color:#e5e7eb;border-radius:10px;border:1px solid rgba(255,255,255,.08);outline:2px solid transparent}
+        .loginw-actions{display:flex;justify-content:flex-end;gap:10px;padding:10px 14px;border-top:1px solid rgba(255,255,255,.06)}
+        .loginw-btn{appearance:none;border:0;background:#1f2937;color:white;padding:8px 12px;border-radius:10px;cursor:pointer}
+        .loginw-btn.primary{background:linear-gradient(90deg,#3b82f6,#14b8a6)}
+        .loginw-hint{font-size:11px;color:#9ca3af;padding:0 16px 8px}
+        `;
+        document.head.appendChild(styles);
+
+        const overlay = document.createElement('div');
+        overlay.className = 'loginw-overlay';
+        overlay.innerHTML = `
+          <div class="loginw-panel">
+            <div class="loginw-header">
+              <div class="loginw-title">Login</div>
+              <button class="chatw-close" id="loginw-close" title="Close">✕</button>
+            </div>
+            <div class="loginw-body">
+              <div class="loginw-row">
+                <label class="loginw-label">Email</label>
+                <input class="loginw-input" id="loginw-email" type="email" placeholder="you@example.com" />
+              </div>
+              <div class="loginw-row">
+                <label class="loginw-label">Password</label>
+                <input class="loginw-input" id="loginw-password" type="password" placeholder="••••••••" />
+              </div>
+            </div>
+            <div class="loginw-hint">Demo only: credentials are not sent anywhere.</div>
+            <div class="loginw-actions">
+              <button class="loginw-btn" id="loginw-cancel">Cancel</button>
+              <button class="loginw-btn primary" id="loginw-submit">Login</button>
+            </div>
+          </div>`;
+        (document.body || document.documentElement).appendChild(overlay);
+
+        const elClose = overlay.querySelector('#loginw-close');
+        const elCancel = overlay.querySelector('#loginw-cancel');
+        const elSubmit = overlay.querySelector('#loginw-submit');
+        const elEmail = overlay.querySelector('#loginw-email');
+        const elPassword = overlay.querySelector('#loginw-password');
+
+        function openLogin(){ overlay.style.display = 'flex'; setTimeout(()=>{ try{ elEmail.focus(); }catch{} }, 30); }
+        function closeLogin(){ overlay.style.display = 'none'; }
+        window.openLoginModal = openLogin;
+
+        elClose.addEventListener('click', closeLogin);
+        elCancel.addEventListener('click', closeLogin);
+        elSubmit.addEventListener('click', ()=>{
+          const email = (elEmail.value||'').trim();
+          const pwd = (elPassword.value||'').trim();
+          if (!email || !pwd){ alert('Please enter email and password'); return; }
+          try { localStorage.setItem('demoAuth', JSON.stringify({ email, t: Date.now() })); } catch {}
+          closeLogin();
+          // Optional: update the nav Login button text
+          try {
+            const loginBtn = Array.from(document.querySelectorAll('button, a')).find(b => (b.textContent||'').trim().toLowerCase() === 'login');
+            if (loginBtn) loginBtn.textContent = 'Account';
+          } catch {}
+        });
+
+        // Wire any Login button
+        function wireLoginButtons(){
+          const all = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+          for (const el of all){
+            const label = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().toLowerCase();
+            if (label === 'login' && !el.__loginWired){
+              el.__loginWired = true;
+              el.addEventListener('click', (ev)=>{ ev.preventDefault(); ev.stopPropagation(); openLogin(); }, true);
+            }
+          }
+        }
+        wireLoginButtons();
+        window.addEventListener('DOMContentLoaded', wireLoginButtons, { once: true });
+        document.addEventListener('click', (ev)=>{
+          let node = ev.target; while (node && node.nodeType !== 1) node = node.parentNode;
+          const el = node && node.closest ? node.closest('button, a, [role="button"]') : null;
+          if (!el) return;
+          const label = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().toLowerCase();
+          if (label === 'login') { ev.preventDefault(); ev.stopPropagation(); openLogin(); }
+        }, true);
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/index-BVkPLn5Y.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-_ZEwk0re.css">
+    <style id="readability-overrides">
+      /* Improve text contrast on dark backgrounds */
+      body .text-gray-500 { color: #e5e7eb !important; }
+      body .text-gray-400 { color: #e5e7eb !important; }
+      body .text-gray-300 { color: #f3f4f6 !important; }
+      /* Inputs/placeholders */
+      body .placeholder-gray-500::placeholder { color: #f3f4f6 !important; }
+      body .placeholder-gray-400::placeholder { color: #e5e7eb !important; }
+
+      /* Boost readability for gradient-clipped text like the "99.9%" badge */
+      .bg-clip-text.text-transparent {
+        text-shadow:
+          0 2px 12px rgba(20, 184, 166, 0.45),
+          0 0 6px rgba(59, 130, 246, 0.35),
+          0 1px 0 rgba(0, 0, 0, 0.6);
+        -webkit-text-stroke: 0.4px rgba(255, 255, 255, 0.25);
+      }
+
+      /* Slightly brighten dim secondary text in cards */
+      .text-muted, .text-muted-foreground { color: #e5e7eb !important; }
+    </style>
+  </head>
+  <body class="min-h-screen">
+    <div id="root"></div>
+
+  </body>
+  </html>
+
